@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SkripsiFlow UNRI - Universitas Riau</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Plus Jakarta Sans', sans-serif; overflow-x: hidden; }
+        .fade-in { animation: fadeIn 0.5s ease-out; }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        /* Custom scrollbar */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    </style>
+</head>
+<body class="bg-[#F1F5F9]">
+    <div id="root"></div>
+
+    <!-- Firebase SDK Scripts -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, collection, onSnapshot, addDoc, updateDoc } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+
+        // Ekspos ke global window agar bisa diakses script Babel
+        window.FB = {
+            initializeApp, getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken,
+            getFirestore, doc, setDoc, getDoc, collection, onSnapshot, addDoc, updateDoc
+        };
+    </script>
+
+    <!-- React Application Logic -->
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        const Icon = ({ name, size = 20, className = "" }) => {
+            useEffect(() => {
+                if (window.lucide) window.lucide.createIcons();
+            }, [name]);
+            return <i data-lucide={name} style={{ width: size, height: size }} className={className}></i>;
+        };
+
+        const App = () => {
+            const [isSDKReady, setIsSDKReady] = useState(false);
+            const [user, setUser] = useState(null);
+            const [authState, setAuthState] = useState('loading');
+            const [profile, setProfile] = useState(null);
+            const [revisions, setRevisions] = useState([]);
+            const [showUploadModal, setShowUploadModal] = useState(false);
+            const [isDemoMode, setIsDemoMode] = useState(false);
+            const [chapters, setChapters] = useState([
+                { id: 1, title: 'Bab 1: Pendahuluan', status: 'Selesai', progress: 100 },
+                { id: 2, title: 'Bab 2: Tinjauan Pustaka', status: 'Sedang Revisi', progress: 65 },
+                { id: 3, title: 'Bab 3: Metodologi Penelitian', status: 'Belum Dimulai', progress: 0 },
+                { id: 4, title: 'Bab 4: Hasil & Pembahasan', status: 'Belum Dimulai', progress: 0 },
+                { id: 5, title: 'Bab 5: Penutup', status: 'Belum Dimulai', progress: 0 },
+            ]);
+
+            // Helper safely get item from localStorage
+            const getSavedEmail = () => {
+                try {
+                    return localStorage.getItem('unri_email');
+                } catch (e) {
+                    return null;
+                }
+            };
+
+            // 1. Tunggu Firebase SDK siap
+            useEffect(() => {
+                const checkSDK = setInterval(() => {
+                    if (window.FB) {
+                        setIsSDKReady(true);
+                        clearInterval(checkSDK);
+                    }
+                }, 100);
+                
+                // Jika dalam 3 detik SDK tidak ada, aktifkan mode demo agar UI tetap muncul
+                const timeout = setTimeout(() => {
+                    if (!window.FB) {
+                        console.warn("Using Demo Mode (SDK not found)");
+                        setIsDemoMode(true);
+                        setIsSDKReady(true);
+                        setAuthState('landing');
+                    }
+                }, 3000);
+
+                return () => {
+                    clearInterval(checkSDK);
+                    clearTimeout(timeout);
+                };
+            }, []);
+
+            // 2. Inisialisasi Firebase & Auth
+            useEffect(() => {
+                if (!isSDKReady || isDemoMode) return;
+
+                const { initializeApp, getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken, getFirestore, doc, getDoc } = window.FB;
+                
+                let config = null;
+                try {
+                    if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+                        config = JSON.parse(__firebase_config);
+                    }
+                } catch(e) {
+                    console.error("Config parse error");
+                }
+
+                if (!config) {
+                    console.warn("No firebase config, switching to demo mode");
+                    setIsDemoMode(true);
+                    setAuthState('landing');
+                    return;
+                }
+
+                const app = initializeApp(config);
+                const auth = getAuth(app);
+                const db = getFirestore(app);
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'unri-skripsiflow-v1';
+
+                const startAuth = async () => {
+                    try {
+                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                            await signInWithCustomToken(auth, __initial_auth_token);
+                        } else {
+                            await signInAnonymously(auth);
+                        }
+                    } catch (err) {
+                        console.error("Auth error", err);
+                    }
+                };
+                startAuth();
+
+                const unsubscribe = onAuthStateChanged(auth, async (u) => {
+                    setUser(u);
+                    const savedEmail = getSavedEmail();
+                    if (u && savedEmail) {
+                        const profileRef = doc(db, 'artifacts', appId, 'public', 'profiles', savedEmail.replace(/\./g, '_'));
+                        try {
+                            const snap = await getDoc(profileRef);
+                            if (snap.exists()) {
+                                setProfile(snap.data());
+                                setAuthState('authenticated');
+                            } else {
+                                setAuthState('landing');
+                            }
+                        } catch (e) {
+                            setAuthState('landing');
+                        }
+                    } else {
+                        setAuthState('landing');
+                    }
+                });
+
+                return () => unsubscribe();
+            }, [isSDKReady, isDemoMode]);
+
+            // 3. Listener Data (Cloud)
+            useEffect(() => {
+                if (!user || !profile || !window.FB || isDemoMode) return;
+                
+                const { getFirestore, collection, onSnapshot, doc, initializeApp } = window.FB;
+                const config = JSON.parse(__firebase_config);
+                const app = initializeApp(config);
+                const db = getFirestore(app);
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'unri-skripsiflow-v1';
+
+                const revCol = collection(db, 'artifacts', appId, 'public', 'data', 'revisions');
+                const unsubRev = onSnapshot(revCol, 
+                    (snap) => {
+                        const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                        setRevisions(data.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)));
+                    }, 
+                    (err) => console.error(err)
+                );
+
+                const userDocId = profile.email.replace(/\./g, '_');
+                const chapRef = doc(db, 'artifacts', appId, 'public', 'user_data', userDocId);
+                const unsubChap = onSnapshot(chapRef, 
+                    (docSnap) => {
+                        if (docSnap.exists()) setChapters(docSnap.data().chapters);
+                    },
+                    (err) => console.error(err)
+                );
+
+                return () => { unsubRev(); unsubChap(); };
+            }, [user, profile, isDemoMode]);
+
+            const handleLogin = async (e) => {
+                e.preventDefault();
+                const email = e.target.email.value.toLowerCase();
+                const name = e.target.name.value;
+                const role = e.target.role.value;
+                const profileData = { name, email, role };
+
+                if (isDemoMode) {
+                    setProfile(profileData);
+                    setAuthState('authenticated');
+                    setRevisions([
+                        { id: '1', chapterId: '1', file: 'Draft_Awal_Bab1.pdf', author: name, timestamp: Date.now(), status: 'Selesai', comment: 'Lanjutkan ke Bab 2.' }
+                    ]);
+                    return;
+                }
+
+                const { getFirestore, doc, setDoc, initializeApp } = window.FB;
+                const config = JSON.parse(__firebase_config);
+                const app = initializeApp(config);
+                const db = getFirestore(app);
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'unri-skripsiflow-v1';
+
+                const profileRef = doc(db, 'artifacts', appId, 'public', 'profiles', email.replace(/\./g, '_'));
+                
+                try {
+                    await setDoc(profileRef, profileData);
+                    setProfile(profileData);
+                    setAuthState('authenticated');
+                    localStorage.setItem('unri_email', email);
+                } catch (err) {
+                    console.error("Login save error", err);
+                }
+            };
+
+            const handleUpload = async (e) => {
+                e.preventDefault();
+                const chapterId = e.target.chapterId.value;
+                const newRev = {
+                    id: Date.now().toString(),
+                    chapterId: chapterId,
+                    file: "Draft_Skripsi_UNRI_Rev" + (revisions.length + 1) + ".pdf",
+                    author: profile.name,
+                    authorEmail: profile.email,
+                    timestamp: Date.now(),
+                    status: 'Sedang Diperiksa'
+                };
+
+                if (isDemoMode) {
+                    setRevisions([newRev, ...revisions]);
+                    setShowUploadModal(false);
+                    return;
+                }
+
+                const { getFirestore, collection, addDoc, initializeApp } = window.FB;
+                const config = JSON.parse(__firebase_config);
+                const app = initializeApp(config);
+                const db = getFirestore(app);
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'unri-skripsiflow-v1';
+
+                try {
+                    await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'revisions'), newRev);
+                    setShowUploadModal(false);
+                } catch (err) { console.error(err); }
+            };
+
+            if (!isSDKReady || authState === 'loading') {
+                return (
+                    <div className="h-screen flex flex-col items-center justify-center bg-[#1B5E20] text-white">
+                        <div className="text-5xl font-black mb-4 flex gap-1 animate-pulse">
+                            <span>UN</span><span className="text-[#FFD600]">RI</span>
+                        </div>
+                        <div className="flex flex-col items-center gap-2">
+                            <p className="text-[10px] font-black uppercase tracking-[0.3em] opacity-60">Memuat Sistem...</p>
+                            <div className="w-48 h-1 bg-white/10 rounded-full overflow-hidden">
+                                <div className="h-full bg-[#FFD600] animate-[shimmer_2s_infinite]" style={{width: '60%'}}></div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (authState === 'landing') return (
+                <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50">
+                    <div className="max-w-md w-full bg-white p-10 rounded-[40px] shadow-2xl fade-in border border-slate-100">
+                        <div className="flex justify-center mb-10">
+                            <div className="text-5xl font-black tracking-tighter flex items-center">
+                                <span className="text-[#1B5E20]">UN</span><span className="text-[#FFD600]">RI</span>
+                            </div>
+                        </div>
+                        {isDemoMode && (
+                            <div className="mb-6 p-3 bg-amber-50 border border-amber-100 rounded-2xl text-[10px] font-bold text-amber-700 text-center uppercase tracking-wider">
+                                Mode Pratinjau Aktif (Offline)
+                            </div>
+                        )}
+                        <h2 className="text-xl font-black text-center text-slate-800 mb-2 uppercase tracking-tight">SkripsiFlow Portal</h2>
+                        <p className="text-center text-slate-400 text-xs mb-8">Portal Manajemen Skripsi Mahasiswa</p>
+                        <form onSubmit={handleLogin} className="space-y-4">
+                            <input name="name" placeholder="Nama Lengkap" className="w-full p-4 bg-slate-50 border border-slate-100 rounded-2xl outline-none focus:border-[#1B5E20] transition-all" required />
+                            <input name="email" type="email" placeholder="Email Mahasiswa" className="w-full p-4 bg-slate-50 border border-slate-100 rounded-2xl outline-none focus:border-[#1B5E20] transition-all" required />
+                            <select name="role" className="w-full p-4 bg-slate-50 border border-slate-100 rounded-2xl outline-none font-bold text-slate-600">
+                                <option value="mahasiswa">Mahasiswa</option>
+                                <option value="dosen">Dosen Pembimbing</option>
+                            </select>
+                            <button className="w-full py-4 bg-[#1B5E20] text-white rounded-2xl font-black uppercase tracking-widest shadow-lg shadow-green-900/20 hover:bg-[#154a19] active:scale-95 transition-all">Masuk Sekarang</button>
+                        </form>
+                    </div>
+                </div>
+            );
+
+            return (
+                <div className="min-h-screen flex flex-col lg:flex-row fade-in">
+                    {/* Sidebar */}
+                    <aside className="lg:w-72 bg-[#1B5E20] text-white flex flex-col p-8 shadow-2xl z-20">
+                        <div className="text-4xl font-black tracking-tighter mb-12 flex gap-1">
+                            <span>UN</span><span className="text-[#FFD600]">RI</span>
+                        </div>
+                        <nav className="flex-1 space-y-3">
+                            <div className="flex items-center gap-4 p-4 bg-[#FFD600] text-[#1B5E20] rounded-[20px] font-black shadow-lg">
+                                <Icon name="layout-dashboard" /> <span className="text-sm">Dashboard</span>
+                            </div>
+                            <div className="flex items-center gap-4 p-4 hover:bg-white/10 rounded-[20px] text-slate-200 cursor-pointer transition-all">
+                                <Icon name="file-text" /> <span className="text-sm">Riwayat</span>
+                            </div>
+                        </nav>
+                        
+                        {isDemoMode && (
+                             <div className="mt-6 p-4 bg-white/5 rounded-2xl border border-white/10">
+                                <p className="text-[9px] font-black uppercase text-[#FFD600] mb-1">Status</p>
+                                <p className="text-[10px] font-bold text-white/60 leading-tight">Berjalan dalam mode demo tanpa database cloud.</p>
+                             </div>
+                        )}
+
+                        <button onClick={() => { try { localStorage.clear(); } catch(e){} location.reload(); }} className="mt-10 p-4 bg-white/5 hover:bg-red-500/20 text-red-300 rounded-[20px] font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-3 transition-all">
+                            <Icon name="log-out" size={16} /> Keluar
+                        </button>
+                    </aside>
+
+                    {/* Main Content */}
+                    <main className="flex-1 bg-[#F8FAFC] overflow-y-auto">
+                        <header className="h-24 bg-white/80 backdrop-blur-md border-b border-slate-100 px-8 flex items-center justify-between sticky top-0 z-10">
+                            <div className="flex items-center gap-4">
+                                <div className="w-12 h-12 bg-green-50 rounded-2xl flex items-center justify-center text-[#1B5E20] shadow-sm">
+                                    <Icon name="user" />
+                                </div>
+                                <div>
+                                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none mb-1">Halo,</p>
+                                    <p className="text-sm font-black text-slate-800">{profile.name}</p>
+                                </div>
+                            </div>
+                            {profile.role === 'mahasiswa' && (
+                                <button onClick={() => setShowUploadModal(true)} className="bg-[#1B5E20] text-white px-6 py-3.5 rounded-2xl font-black text-[10px] uppercase tracking-[0.1em] flex items-center gap-3 shadow-xl shadow-green-900/10 hover:bg-[#154a19] transition-all">
+                                    <Icon name="plus-circle" size={16} className="text-[#FFD600]" /> Ajukan Bimbingan
+                                </button>
+                            )}
+                        </header>
+
+                        <div className="p-8 max-w-6xl mx-auto space-y-8">
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                                <div className="md:col-span-2 bg-white p-8 rounded-[40px] shadow-sm border border-slate-100">
+                                    <div className="flex justify-between items-center mb-8">
+                                        <h3 className="font-black text-slate-800 uppercase tracking-widest text-xs">Peta Jalan Skripsi</h3>
+                                        <span className="text-[10px] font-bold text-green-600 px-3 py-1 bg-green-50 rounded-full">AKTIF</span>
+                                    </div>
+                                    <div className="space-y-8">
+                                        {chapters.map(c => (
+                                            <div key={c.id} className="group">
+                                                <div className="flex justify-between items-end mb-3">
+                                                    <div className="flex flex-col">
+                                                        <span className="text-[10px] font-black text-slate-400 uppercase mb-1">BAGIAN {c.id}</span>
+                                                        <span className="text-sm font-black text-slate-700 group-hover:text-[#1B5E20] transition-colors">{c.title}</span>
+                                                    </div>
+                                                    <div className="text-right">
+                                                        <span className={`text-[10px] font-black px-3 py-1 rounded-full uppercase ${c.progress === 100 ? 'bg-green-100 text-green-700' : 'bg-slate-100 text-slate-500'}`}>
+                                                            {c.status}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                <div className="h-3 w-full bg-slate-50 rounded-full overflow-hidden border border-slate-100 p-0.5">
+                                                    <div className="h-full bg-gradient-to-r from-[#1B5E20] to-green-500 rounded-full transition-all duration-1000 shadow-sm" style={{width: `${c.progress}%`}}></div>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                <div className="bg-[#1B5E20] p-8 rounded-[40px] text-white shadow-2xl relative overflow-hidden flex flex-col justify-between border-4 border-[#FFD600]/10">
+                                    <div className="relative z-10">
+                                        <div className="w-14 h-14 bg-[#FFD600] rounded-2xl flex items-center justify-center text-[#1B5E20] mb-6 shadow-xl">
+                                            <Icon name="award" size={28} />
+                                        </div>
+                                        <h4 className="font-black text-2xl leading-tight mb-2 tracking-tighter">DATA<br/>AKADEMIK</h4>
+                                    </div>
+                                    <div className="mt-10 space-y-3 relative z-10">
+                                        <div className="p-4 bg-white/10 rounded-[20px] backdrop-blur-sm border border-white/5">
+                                            <p className="text-[9px] font-black text-[#FFD600] uppercase mb-1 opacity-70">Email Terdaftar</p>
+                                            <p className="font-bold text-xs truncate">{profile.email}</p>
+                                        </div>
+                                        <div className="p-4 bg-white/10 rounded-[20px] backdrop-blur-sm border border-white/5 text-[10px] font-bold">
+                                            <p className="opacity-40 uppercase mb-1">Status Mahasiswa</p>
+                                            <p>Angkatan 2021/2022</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Revision Log */}
+                            <div className="bg-white rounded-[40px] border border-slate-100 p-10 shadow-sm">
+                                <div className="flex items-center justify-between mb-10">
+                                    <h3 className="font-black text-slate-800 text-lg flex items-center gap-3">
+                                        <Icon name="message-square" className="text-[#1B5E20]" /> Catatan Revisi
+                                    </h3>
+                                </div>
+
+                                <div className="space-y-6">
+                                    {revisions.length === 0 ? (
+                                        <div className="text-center py-20 bg-slate-50/50 rounded-[30px] border-2 border-dashed border-slate-100 opacity-30">
+                                            <p className="text-[10px] font-black uppercase tracking-[0.4em]">Belum Ada Catatan</p>
+                                        </div>
+                                    ) : (
+                                        revisions.map(rev => (
+                                            <div key={rev.id} className="p-8 bg-white rounded-[32px] border border-slate-100 hover:border-[#1B5E20] transition-all group relative overflow-hidden">
+                                                <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
+                                                    <div className="flex items-center gap-3">
+                                                        <span className="bg-[#1B5E20] text-white px-3 py-1 rounded-lg text-[10px] font-black shadow-md">BAB {rev.chapterId}</span>
+                                                        <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">{new Date(rev.timestamp).toLocaleDateString('id-ID')}</span>
+                                                    </div>
+                                                    <span className="text-[10px] font-black text-[#1B5E20] uppercase tracking-widest px-4 py-1.5 bg-green-50 rounded-full">{rev.status}</span>
+                                                </div>
+                                                <h4 className="font-black text-slate-700 mb-4">{rev.file}</h4>
+                                                {rev.comment && (
+                                                    <div className="p-5 bg-slate-50 rounded-2xl border-l-4 border-[#FFD600]">
+                                                        <p className="text-sm italic text-slate-600">"{rev.comment}"</p>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    </main>
+
+                    {/* Upload Modal */}
+                    {showUploadModal && (
+                        <div className="fixed inset-0 bg-[#1B5E20]/70 backdrop-blur-md z-50 flex items-center justify-center p-4">
+                            <div className="bg-white w-full max-w-md rounded-[45px] p-10 shadow-2xl animate-in zoom-in duration-300">
+                                <div className="flex justify-between items-center mb-8">
+                                    <h3 className="font-black uppercase text-xs tracking-widest text-slate-800">Ajukan Revisi</h3>
+                                    <button onClick={() => setShowUploadModal(false)} className="p-3 hover:bg-slate-50 rounded-full transition-all text-slate-300 hover:text-slate-800"><Icon name="x" /></button>
+                                </div>
+                                <form className="space-y-6" onSubmit={handleUpload}>
+                                    <div className="space-y-2">
+                                        <label className="text-[10px] font-black uppercase text-slate-400 tracking-[0.15em] ml-2">Bab Skripsi</label>
+                                        <select name="chapterId" className="w-full p-5 bg-slate-50 border border-slate-100 rounded-3xl outline-none font-bold text-sm text-slate-700">
+                                            <option value="1">Bab 1: Pendahuluan</option>
+                                            <option value="2">Bab 2: Tinjauan Pustaka</option>
+                                            <option value="3">Bab 3: Metodologi</option>
+                                            <option value="4">Bab 4: Hasil & Pembahasan</option>
+                                            <option value="5">Bab 5: Penutup</option>
+                                        </select>
+                                    </div>
+                                    <div className="p-12 border-4 border-dashed border-slate-50 rounded-[40px] text-center hover:bg-green-50/50 transition-all cursor-pointer">
+                                        <Icon name="file-plus" size={28} className="mx-auto text-slate-200 mb-2" />
+                                        <p className="text-[10px] font-black text-slate-300 uppercase tracking-widest">Pilih Dokumen PDF</p>
+                                    </div>
+                                    <button className="w-full py-5 bg-[#1B5E20] text-white rounded-[25px] font-black uppercase tracking-[0.2em] shadow-2xl shadow-green-900/30 hover:bg-[#154a19] transition-all">Upload Sekarang</button>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
